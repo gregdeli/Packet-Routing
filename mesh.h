@@ -19,8 +19,11 @@ typedef struct{
     Packet pass_e;
     Packet pass_w;
 
-    Packet *queue;
-    int q_size;
+    // Per-edge vertical queues (capacity 2q - 1 each)
+    Packet *q_north;
+    int qn_size;
+    Packet *q_south;
+    int qs_size;
     int q_cap;
     Packet in_n, in_s, in_e, in_w;
     Packet delivered;
@@ -33,7 +36,8 @@ static inline Packet empty_packet(void){
 
 Node** mesh_create(int M, int q);
 void mesh_free(Node **grid, int M);
-void node_push_queue(Node *n, Packet p);
+void node_push_north(Node *n, Packet p);
+void node_push_south(Node *n, Packet p);
 void mesh_print_phase1(Node **grid, int M);
 void mesh_print_delivered(Node **grid, int M);
 

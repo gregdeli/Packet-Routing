@@ -19,8 +19,10 @@ static void handle_arrival(Node *n, Packet p, int r, int c, int from_dir) {
     // Reached destination column (or arrived vertically)
     if (p.dest_r == r && p.dest_c == c) {
         n->delivered = p;
+    } else if (p.dest_r > r) {
+        node_push_south(n, p);
     } else {
-        node_push_queue(n, p);
+        node_push_north(n, p);
     }
 }
 
@@ -39,14 +41,17 @@ RoutingStats phase2_greedy_route(Node **grid, int M){
             if (p.dest_r == r && p.dest_c == c) {
                 n->delivered = p;
             }
-            else if(p.dest_c > c){
+            else if (p.dest_c > c){
                 n->pass_e = p;
             }
-            else if(p.dest_c < c){
+            else if (p.dest_c < c){
                 n->pass_w = p;
             }
-            else{
-                node_push_queue(n, p);
+            else if (p.dest_r > r){
+                node_push_south(n, p);
+            }
+            else {
+                node_push_north(n, p);
             }
         }
     }
@@ -54,13 +59,17 @@ RoutingStats phase2_greedy_route(Node **grid, int M){
     // Synchronous clock loop
     while(true){
         int active = 0;
-        #pragma omp parallel for collapse(2) reduction(+:active)
+        int pre_max_q = 0;
+        #pragma omp parallel for collapse(2) reduction(+:active) reduction(max:pre_max_q)
         for (int r = 0; r < M; r++) {
             for (int c = 0; c < M; c++) {
                 Node *n = &grid[r][c];
-                active += n->q_size + (n->pass_e.valid ? 1 : 0) + (n->pass_w.valid ? 1 : 0);
+                active += n->qn_size + n->qs_size + (n->pass_e.valid ? 1 : 0) + (n->pass_w.valid ? 1 : 0);
+                int local_max = (n->qn_size > n->qs_size) ? n->qn_size : n->qs_size;
+                if (local_max > pre_max_q) pre_max_q = local_max;
             }
         }
+        if (pre_max_q > stats.max_queue_size) stats.max_queue_size = pre_max_q;
         if (active == 0) break;
 
         stats.steps++;
@@ -81,38 +90,28 @@ RoutingStats phase2_greedy_route(Node **grid, int M){
                     n->pass_w = empty_packet();
                 }
 
-                // Vertical routing from queue (farthest-first priority)
-                int best_s = -1, dist_s = -1;
-                int best_n = -1, dist_n = -1;
-
-                for (int i = 0; i < n->q_size; i++) {
-                    Packet p = n->queue[i];
-                    if (p.dest_r > r){
-                        int d = p.dest_r - r;
-                        if (d > dist_s) { dist_s = d; best_s = i; }
+                // South-bound queue (farthest-first: largest dest_r)
+                if (n->qs_size > 0) {
+                    int best_s = 0;
+                    for (int i = 1; i < n->qs_size; i++) {
+                        if (n->q_south[i].dest_r > n->q_south[best_s].dest_r) {
+                            best_s = i;
+                        }
                     }
-                    else if (p.dest_r < r){
-                        int d =  r - p.dest_r;
-                        if (d > dist_n) { dist_n = d; best_n = i; }
-                    }
+                    grid[r + 1][c].in_n = n->q_south[best_s];
+                    n->q_south[best_s] = n->q_south[--n->qs_size];
                 }
 
-                if (best_s != 1){
-                    grid[r + 1][c].in_n = n->queue[best_s];
-                    n->queue[best_s].valid = false;
-                }
-                if (best_n != 1){
-                    grid[r - 1][c].in_s = n->queue[best_n];
-                    n->queue[best_n].valid = false;
-                }
-
-                // Compact remaining queue
-                if (best_s != -1 || best_n != -1){
-                    int write = 0;
-                    for (int i = 0; i < n->q_size; i++) {
-                        if (n->queue[i].valid) n->queue[write++] = n->queue[i];
+                // North-bound queue (farthest-first: smallest dest_r)
+                if (n->qn_size > 0) {
+                    int best_n = 0;
+                    for (int i = 1; i < n->qn_size; i++) {
+                        if (n->q_north[i].dest_r < n->q_north[best_n].dest_r) {
+                            best_n = i;
+                        }
                     }
-                    n->q_size = write;
+                    grid[r - 1][c].in_s = n->q_north[best_n];
+                    n->q_north[best_n] = n->q_north[--n->qn_size];
                 }
             }
         }
@@ -132,7 +131,8 @@ RoutingStats phase2_greedy_route(Node **grid, int M){
                 handle_arrival(n, north, r, c, 2);
                 handle_arrival(n, south, r, c, 3);
 
-                if (n->q_size > step_max_q) step_max_q = n->q_size;
+                int local_max = (n->qn_size > n->qs_size) ? n->qn_size : n->qs_size;
+                if (local_max > step_max_q) step_max_q = local_max;
             }
         }
 
