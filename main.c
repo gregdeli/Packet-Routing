@@ -241,7 +241,7 @@ int main(int argc, char *argv[]) {
         printf("Mode: Manual input | OpenMP max threads: %d\n\n", omp_get_max_threads());
     }
 
-    if (M <= 8) {
+    if (M <= 32) {
         printf("Initial grid (dest_r, dest_c):\n");
         mesh_print_phase1(grid, M);
         printf("\n");
@@ -252,7 +252,7 @@ int main(int argc, char *argv[]) {
     int phase1_steps = phase1_block_sort(grid, M, q);
     double t1_end = omp_get_wtime();
 
-    if (M <= 8) {
+    if (M <= 32) {
         printf("After Phase 1 (block column-major sort):\n");
         mesh_print_phase1(grid, M);
         printf("\n");
@@ -263,7 +263,7 @@ int main(int argc, char *argv[]) {
     RoutingStats stats = phase2_greedy_route(grid, M);
     double t2_end = omp_get_wtime();
 
-    if (M <= 8) {
+    if (M <= 32) {
         printf("After Phase 2 (delivered packets):\n");
         mesh_print_delivered(grid, M);
         printf("\n");
@@ -275,7 +275,7 @@ int main(int argc, char *argv[]) {
     printf("Phase 1 time:    %.6f s\n", t1_end - t1_start);
     printf("Phase 2 time:    %.6f s\n", t2_end - t2_start);
     printf("Phase 1 steps:   %d (4B + o(B), leading term 4B = %d)\n", phase1_steps, 4 * B);
-    printf("Phase 2 steps:   %d (theoretical bound <= %d)\n", stats.steps, 2 * M - 2);
+    printf("Phase 2 steps:   %d (theoretical bound: 2M - 2 = %d)\n", stats.steps, 2 * M - 2);
     printf("Total steps:     %d\n", phase1_steps + stats.steps);
     printf("Max queue size:  %d (per-edge capacity = %d)\n", stats.max_queue_size, q_cap);
     printf("Verification:    %s\n", ok ? "PASSED (all packets delivered correctly)" : "FAILED");
