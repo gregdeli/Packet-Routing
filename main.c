@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <math.h>
 #include <time.h>
 #include <omp.h>
 #include "mesh.h"
@@ -129,6 +130,14 @@ static bool verify_delivery(Node **grid, int M, const bool *expected_dest, int t
 
     free(seen);
     return ok;
+}
+
+// Compute theoretical Phase 1 bound: 4B + (10*ceil(3/4*log2(B)) + 11)*B^(3/4) - B^(1/4)
+static int phase1_theoretical_bound(int B) {
+    int b_1_4 = (int)llround(pow((double)B, 0.25));
+    int b_3_4 = (int)llround(pow((double)B, 0.75));
+    int ceil_3_4_logB = (int)ceil(0.75 * log2((double)B));
+    return 4 * B + (10 * ceil_3_4_logB + 11) * b_3_4 - b_1_4;
 }
 
 int main(int argc, char *argv[]) {
@@ -274,7 +283,8 @@ int main(int argc, char *argv[]) {
     printf("=== Results ===\n");
     printf("Phase 1 time:    %.6f s\n", t1_end - t1_start);
     printf("Phase 2 time:    %.6f s\n", t2_end - t2_start);
-    printf("Phase 1 steps:   %d (4B + o(B), leading term 4B = %d)\n", phase1_steps, 4 * B);
+    printf("Phase 1 steps:   %d (theoretical bound: 4B + (10 3/4logB + 11)*B^3/4 - B^1/4 = 4B + o(B) = %d)\n",
+           phase1_steps, phase1_theoretical_bound(B));
     printf("Phase 2 steps:   %d (theoretical bound: 2M - 2 = %d)\n", stats.steps, 2 * M - 2);
     printf("Total steps:     %d\n", phase1_steps + stats.steps);
     printf("Max queue size:  %d (per-edge capacity = %d)\n", stats.max_queue_size, q_cap);
