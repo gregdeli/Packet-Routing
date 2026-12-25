@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
-#include <math.h>
 #include <time.h>
 #include <omp.h>
 #include "mesh.h"
@@ -132,12 +131,17 @@ static bool verify_delivery(Node **grid, int M, const bool *expected_dest, int t
     return ok;
 }
 
-// Compute theoretical Phase 1 bound: 4B + (10*ceil(3/4*log2(B)) + 11)*B^(3/4) - B^(1/4)
+// Compute theoretical Phase 1 bound for Shearsort (column-snakelike) + odd-column reversal:
+// B * (2 * ceil(log2(B)) + 1) + (B - 1) steps for B >= 2, and 0 for B <= 1.
 static int phase1_theoretical_bound(int B) {
-    int b_1_4 = (int)llround(pow((double)B, 0.25));
-    int b_3_4 = (int)llround(pow((double)B, 0.75));
-    int ceil_3_4_logB = (int)ceil(0.75 * log2((double)B));
-    return 4 * B + (10 * ceil_3_4_logB + 11) * b_3_4 - b_1_4;
+    if (B <= 1) return 0;
+    int ceil_logB = 0;
+    int v = 1;
+    while (v < B) {
+        v <<= 1;
+        ceil_logB++;
+    }
+    return B * (2 * ceil_logB + 1) + (B - 1);
 }
 
 int main(int argc, char *argv[]) {
@@ -149,8 +153,7 @@ int main(int argc, char *argv[]) {
     if (argc == 1) {
         // Interactive stdin mode
         printf("=== Deterministic Parallel Packet Routing (Queue Size 2q - 1) ===\n");
-        printf("Note: Block size B = M / q must be a 4th power k^4 (e.g., 1, 16, 81, 256)\n");
-        printf("      so that B^(1/4) and B^(3/4) are exact integers for Leighton 1.6.3.\n\n");
+        printf("Note: q must divide M (1 <= q <= M) so the M x M mesh partitions into q^2 blocks of size (M/q) x (M/q).\n\n");
 
         while (true) {
             printf("Enter grid dimension M (for M x M mesh): ");
@@ -163,17 +166,13 @@ int main(int argc, char *argv[]) {
                 continue;
             }
 
-            printf("Enter block partition parameter q (1 <= q <= %d, divides %d, with %d/q = k^4): ", M, M, M);
+            printf("Enter block partition parameter q (1 <= q <= %d, divides %d): ", M, M);
             if (scanf("%d", &q) != 1) {
                 fprintf(stderr, "Error: invalid input for q.\n");
                 return EXIT_FAILURE;
             }
             if (q < 1 || q > M || M % q != 0) {
                 printf("  Invalid q: require 1 <= q <= M and M divisible by q (got M=%d, q=%d). Please try again.\n", M, q);
-                continue;
-            }
-            if (!block_size_is_valid(M / q)) {
-                printf("  Invalid block size B = M/q = %d: must be a 4th power k^4 (e.g., 1, 16, 81, 256). Please try again.\n", M / q);
                 continue;
             }
             break;
@@ -207,17 +206,16 @@ int main(int argc, char *argv[]) {
         if (argc == 4) {
             seed = (unsigned int)strtoul(argv[3], NULL, 10);
         }
-        if (M <= 0 || q < 1 || q > M || M % q != 0 || !block_size_is_valid(M / q)) {
+        if (M <= 0 || q < 1 || q > M || M % q != 0) {
             fprintf(stderr,
-                    "Error: require M > 0, 1 <= q <= M, M divisible by q, and B = M/q to be a 4th power k^4 (e.g., 1, 16, 81, 256).\n"
-                    "       Got M=%d, q=%d (B=%d).\n",
-                    M, q, (q > 0 && M % q == 0) ? (M / q) : -1);
+                    "Error: require M > 0, 1 <= q <= M, and M divisible by q (got M=%d, q=%d).\n",
+                    M, q);
             return EXIT_FAILURE;
         }
     } else {
         fprintf(stderr, "Usage:\n");
         fprintf(stderr, "  %s                (interactive stdin mode)\n", argv[0]);
-        fprintf(stderr, "  %s M q [seed]     (CLI random permutation mode; B = M/q must be k^4)\n", argv[0]);
+        fprintf(stderr, "  %s M q [seed]     (CLI random permutation mode; q must divide M)\n", argv[0]);
         return EXIT_FAILURE;
     }
 
@@ -256,7 +254,7 @@ int main(int argc, char *argv[]) {
         printf("\n");
     }
 
-    // Phase 1: Parallel block sort into column-major order (Leighton 1.6.3 + local odd-col reversal)
+    // Phase 1: Parallel block sort into column-major order (Shearsort + local odd-col reversal)
     double t1_start = omp_get_wtime();
     int phase1_steps = phase1_block_sort(grid, M, q);
     double t1_end = omp_get_wtime();
@@ -283,7 +281,7 @@ int main(int argc, char *argv[]) {
     printf("=== Results ===\n");
     printf("Phase 1 time:    %.6f s\n", t1_end - t1_start);
     printf("Phase 2 time:    %.6f s\n", t2_end - t2_start);
-    printf("Phase 1 steps:   %d (theoretical bound: 4B + (10 3/4logB + 11)*B^3/4 - B^1/4 = 4B + o(B) = %d)\n",
+    printf("Phase 1 steps:   %d (theoretical bound: B(2log(B)+1) + (B-1) = %d)\n",
            phase1_steps, phase1_theoretical_bound(B));
     printf("Phase 2 steps:   %d (theoretical bound: 2M - 2 = %d)\n", stats.steps, 2 * M - 2);
     printf("Total steps:     %d\n", phase1_steps + stats.steps);

@@ -3,23 +3,6 @@
 #include <stdlib.h>
 #include <omp.h>
 
-// Exact integer floor/exact fourth root: returns k if B == k^4, else -1
-static int exact_fourth_root(int B) {
-    if (B <= 0) return -1;
-    int k = 1;
-    while (1) {
-        long long k2 = (long long)k * k;
-        long long k4 = k2 * k2;
-        if (k4 == B) return k;
-        if (k4 > B) return -1;
-        k++;
-    }
-}
-
-bool block_size_is_valid(int B) {
-    return exact_fourth_root(B) > 0;
-}
-
 // Exact integer ceil(log2(x)) for x >= 1
 static int ceil_log2_int(int x) {
     int p = 0;
@@ -81,52 +64,33 @@ static int odd_even_sort_row(Node **grid, int row, int c0, int W) {
     return W;
 }
 
-// Rectangular transposed Shearsort on an H x W submesh into column-snakelike order
-// (even local cols ascending top->bottom, odd local cols descending bottom->top).
-// Returns the number of parallel mesh steps (all columns / all rows advance in lockstep).
-static int shearsort_rect_col_snake(Node **grid, int r0, int c0, int H, int W) {
-    if (H <= 1 && W <= 1) return 0;
-    int phases = (W <= 1) ? 1 : ceil_log2_int(W) + 1;
-    int steps = 0;
-
-    for (int p = 0; p < phases; p++) {
-        int col_steps = 0;
-        for (int c = 0; c < W; c++) {
-            bool ascending = (c % 2 == 0);
-            col_steps = odd_even_sort_col(grid, r0, c0 + c, H, ascending);
-        }
-        steps += col_steps;
-
-        if (p < phases - 1) {
-            int row_steps = 0;
-            for (int r = 0; r < H; r++) {
-                row_steps = odd_even_sort_row(grid, r0 + r, c0, W);
-            }
-            steps += row_steps;
-        }
-    }
-
-    return steps;
-}
-
-// Local 1D greedy routing permutation along a column of length B starting at (r0, col).
-// Moves the packet initially at local row r to local row dest_row[r] using nearest-neighbor hops.
-// By Leighton 1.7.1, a 1D one-to-one permutation has zero edge contention and takes max |dest - r| steps (<= B - 1).
+// Local 1D greedy routing to reverse a column of length B starting at (r0, col).
+// Moves the packet initially at local row r to local row (B - 1 - r) using nearest-neighbor hops.
+// By Leighton 1.7.1, a 1D one-to-one permutation has zero edge contention and takes B - 1 steps.
 typedef struct {
     Packet pkt;
     int dest;
     bool active;
 } LinearSlot;
 
-static int permute_col_local_greedy(Node **grid, int r0, int col, int B, const int *dest_row,
-                                    LinearSlot *down, LinearSlot *up,
-                                    LinearSlot *next_down, LinearSlot *next_up,
-                                    Packet *done) {
+static int reverse_col_local_greedy(Node **grid, int r0, int col, int B) {
+    if (B <= 1) return 0;
+
+    LinearSlot *down = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
+    LinearSlot *up = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
+    LinearSlot *next_down = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
+    LinearSlot *next_up = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
+    Packet *done = (Packet *)malloc((size_t)B * sizeof(Packet));
+    if (!down || !up || !next_down || !next_up || !done) {
+        fprintf(stderr, "Error: failed to allocate column reversal buffers\n");
+        exit(EXIT_FAILURE);
+    }
+
     int active_count = 0;
     for (int r = 0; r < B; r++) {
         down[r].active = false;
         up[r].active = false;
-        int target = dest_row[r];
+        int target = B - 1 - r;
         Packet p = grid[r0 + r][col].pkt;
         if (target == r) {
             done[r] = p;
@@ -176,149 +140,78 @@ static int permute_col_local_greedy(Node **grid, int r0, int col, int B, const i
     for (int r = 0; r < B; r++) {
         grid[r0 + r][col].pkt = done[r];
     }
+
+    free(down);
+    free(up);
+    free(next_down);
+    free(next_up);
+    free(done);
     return steps;
 }
 
-// Helper to locate snake position idx (0 .. B*B - 1) in column-snakelike order of a B x B block
-static inline Packet *col_snake_cell(Node **grid, int r0, int c0, int B, int idx) {
-    int c = idx / B;
-    int off = idx % B;
-    int r = (c % 2 == 0) ? off : (B - 1 - off);
-    return &grid[r0 + r][c0 + c].pkt;
-}
-
-// Sort a single B x B block starting at (r0, c0) into column-major order using
-// Leighton's Subsection 1.6.3 3B + o(B) column-snakelike sort + (B - 1)-step local odd-column reversal.
-// Requires B = k^4 (k >= 1). Returns the number of parallel mesh steps for this block.
-static int sort_block_1_6_3_column_major(Node **grid, int r0, int c0, int B, int k) {
+// Sort a single B x B block starting at (r0, c0) into column-major order:
+//   1. Transposed Shearsort into column-snakelike order: B * (2 * ceil(log2(B)) + 1) steps
+//      (even local columns sorted top->bottom, odd local columns sorted bottom->top).
+//   2. Reverse odd-indexed local columns via local 1D greedy routing: B - 1 steps
+//      (produces column-major order so each row receives at most ceil(r_k / B) packets per column).
+// Returns the number of parallel mesh steps for this block.
+static int sort_block_shearsort_column_major(Node **grid, int r0, int c0, int B, bool parallel_inner) {
     if (B <= 1) return 0;
 
-    int s = k * k * k; // s = B^(3/4), k = B^(1/4), B = k * s
+    int phases = ceil_log2_int(B) + 1;
     int total_steps = 0;
 
-    // Reusable per-block scratch buffers for 1D local greedy routing (Steps 2 and 9)
-    int *unshuffle_dest = (int *)malloc((size_t)B * sizeof(int));
-    int *reverse_dest = (int *)malloc((size_t)B * sizeof(int));
-    LinearSlot *buf_a = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
-    LinearSlot *buf_b = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
-    LinearSlot *buf_c = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
-    LinearSlot *buf_d = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
-    Packet *done_buf = (Packet *)malloc((size_t)B * sizeof(Packet));
-    if (!unshuffle_dest || !reverse_dest || !buf_a || !buf_b || !buf_c || !buf_d || !done_buf) {
-        fprintf(stderr, "Error: failed to allocate block sort scratch buffers\n");
-        exit(EXIT_FAILURE);
-    }
+    // Step 1: Transposed Shearsort into column-snakelike order
+    for (int p = 0; p < phases; p++) {
+        int col_steps = 0;
+        #pragma omp parallel for schedule(static) reduction(max:col_steps) if(parallel_inner)
+        for (int c = 0; c < B; c++) {
+            bool ascending = (c % 2 == 0);
+            int s = odd_even_sort_col(grid, r0, c0 + c, B, ascending);
+            if (s > col_steps) col_steps = s;
+        }
+        total_steps += col_steps;
 
-    for (int r = 0; r < B; r++) {
-        unshuffle_dest[r] = (r % k) * s + (r / k);
-        reverse_dest[r] = B - 1 - r;
-    }
-
-    // Step 1: Sort each s x s sub-block into column-snakelike order via Shearsort (all k^2 in parallel)
-    int step1_steps = 0;
-    for (int sr = 0; sr < k; sr++) {
-        for (int sc = 0; sc < k; sc++) {
-            step1_steps = shearsort_rect_col_snake(grid, r0 + sr * s, c0 + sc * s, s, s);
+        if (p < phases - 1) {
+            int row_steps = 0;
+            #pragma omp parallel for schedule(static) reduction(max:row_steps) if(parallel_inner)
+            for (int r = 0; r < B; r++) {
+                int s = odd_even_sort_row(grid, r0 + r, c0, B);
+                if (s > row_steps) row_steps = s;
+            }
+            total_steps += row_steps;
         }
     }
-    total_steps += step1_steps;
 
-    // Step 2: k-way unshuffle along each column via local 1D greedy routing (all B columns in parallel)
-    int step2_steps = 0;
-    for (int c = 0; c < B; c++) {
-        step2_steps = permute_col_local_greedy(grid, r0, c0 + c, B, unshuffle_dest,
-                                               buf_a, buf_b, buf_c, buf_d, done_buf);
-    }
-    total_steps += step2_steps;
-
-    // Step 3: Sort each s x s sub-block into column-snakelike order via Shearsort (all k^2 in parallel)
-    int step3_steps = 0;
-    for (int sr = 0; sr < k; sr++) {
-        for (int sc = 0; sc < k; sc++) {
-            step3_steps = shearsort_rect_col_snake(grid, r0 + sr * s, c0 + sc * s, s, s);
-        }
-    }
-    total_steps += step3_steps;
-
-    // Step 4: Sort each full block row in linear order left-to-right (all B rows in parallel)
-    int step4_steps = 0;
-    for (int r = 0; r < B; r++) {
-        step4_steps = odd_even_sort_row(grid, r0 + r, c0, B);
-    }
-    total_steps += step4_steps;
-
-    // Step 5: Collectively sort sub-block pairs (0,1), (2,3), ... of each horizontal slice, column-snakelike
-    int step5_steps = 0;
-    for (int sr = 0; sr < k; sr++) {
-        for (int sc = 0; sc + 1 < k; sc += 2) {
-            step5_steps = shearsort_rect_col_snake(grid, r0 + sr * s, c0 + sc * s, s, 2 * s);
-        }
-    }
-    total_steps += step5_steps;
-
-    // Step 6: Collectively sort sub-block pairs (1,2), (3,4), ... of each horizontal slice, column-snakelike
-    int step6_steps = 0;
-    for (int sr = 0; sr < k; sr++) {
-        for (int sc = 1; sc + 1 < k; sc += 2) {
-            step6_steps = shearsort_rect_col_snake(grid, r0 + sr * s, c0 + sc * s, s, 2 * s);
-        }
-    }
-    total_steps += step6_steps;
-
-    // Step 7: Sort each full block column linearly according to the overall block snake (even ↓, odd ↑)
-    int step7_steps = 0;
-    for (int c = 0; c < B; c++) {
-        bool ascending = (c % 2 == 0);
-        step7_steps = odd_even_sort_col(grid, r0, c0 + c, B, ascending);
-    }
-    total_steps += step7_steps;
-
-    // Step 8: 2 * B^(3/4) steps of odd-even transposition sort along the block's column-snake
-    int snake_len = B * B;
-    int snake_steps = 2 * s;
-    for (int step = 0; step < snake_steps; step++) {
-        int start = step % 2;
-        for (int idx = start; idx + 1 < snake_len; idx += 2) {
-            Packet *a = col_snake_cell(grid, r0, c0, B, idx);
-            Packet *b = col_snake_cell(grid, r0, c0, B, idx + 1);
-            compare_exchange(a, b, true);
-        }
-    }
-    total_steps += snake_steps;
-
-    // Step 9 (1.7.4): Reverse odd-indexed columns via local 1D greedy routing to produce column-major order
-    int step9_steps = 0;
+    // Step 2: Reverse odd-indexed local columns to convert column-snakelike into column-major order
+    int rev_steps = 0;
+    #pragma omp parallel for schedule(static) reduction(max:rev_steps) if(parallel_inner)
     for (int c = 1; c < B; c += 2) {
-        step9_steps = permute_col_local_greedy(grid, r0, c0 + c, B, reverse_dest,
-                                               buf_a, buf_b, buf_c, buf_d, done_buf);
+        int s = reverse_col_local_greedy(grid, r0, c0 + c, B);
+        if (s > rev_steps) rev_steps = s;
     }
-    total_steps += step9_steps;
-
-    free(unshuffle_dest);
-    free(reverse_dest);
-    free(buf_a);
-    free(buf_b);
-    free(buf_c);
-    free(buf_d);
-    free(done_buf);
+    total_steps += rev_steps;
 
     return total_steps;
 }
 
 int phase1_block_sort(Node **grid, int M, int q) {
-    int B = M / q; // B = √N / q
-    int k = exact_fourth_root(B);
-    if (k <= 0) {
-        fprintf(stderr, "Error: block size B = M/q = %d must be a 4th power k^4 (e.g., 1, 16, 81, 256)\n", B);
+    if (q < 1 || q > M || M % q != 0) {
+        fprintf(stderr, "Error: require 1 <= q <= M and M divisible by q (got M=%d, q=%d)\n", M, q);
         exit(EXIT_FAILURE);
     }
 
-    int max_steps = 0;
+    int B = M / q; // B = √N / q
+    if (B <= 1) return 0;
 
-    #pragma omp parallel for collapse(2) schedule(static) reduction(max:max_steps)
+    int max_steps = 0;
+    bool parallel_blocks = (q > 1);
+    bool parallel_inner = (q == 1);
+
+    #pragma omp parallel for collapse(2) schedule(static) reduction(max:max_steps) if(parallel_blocks)
     for (int br = 0; br < q; br++) {
         for (int bc = 0; bc < q; bc++) {
-            int block_steps = sort_block_1_6_3_column_major(grid, br * B, bc * B, B, k);
+            int block_steps = sort_block_shearsort_column_major(grid, br * B, bc * B, B, parallel_inner);
             if (block_steps > max_steps) {
                 max_steps = block_steps;
             }
