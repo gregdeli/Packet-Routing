@@ -4,6 +4,7 @@
 #include <omp.h>
 
 // Exact integer ceil(log2(x)) for x >= 1
+// 2^p = v
 static int ceil_log2_int(int x) {
     int p = 0;
     int v = 1;
@@ -34,34 +35,34 @@ static inline void compare_exchange(Packet *a, Packet *b, bool ascending) {
     }
 }
 
-// Odd-even transposition sort on a single column segment of length H starting at (r0, col).
-// Takes H parallel mesh steps (0 if H <= 1).
-static int odd_even_sort_col(Node **grid, int r0, int col, int H, bool ascending) {
-    if (H <= 1) return 0;
-    for (int step = 0; step < H; step++) {
+// Odd-even transposition sort on a single column segment of length B starting at (r0, col).
+// Takes B parallel mesh steps (0 if B <= 1).
+static int odd_even_sort_col(Node **grid, int r0, int col, int B, bool ascending) {
+    if (B <= 1) return 0;
+    for (int step = 0; step < B; step++) {
         int start = step % 2;
-        for (int i = start; i + 1 < H; i += 2) {
+        for (int i = start; i + 1 < B; i += 2) {
             compare_exchange(&grid[r0 + i][col].pkt,
                              &grid[r0 + i + 1][col].pkt,
                              ascending);
         }
     }
-    return H;
+    return B;
 }
 
-// Odd-even transposition sort on a single row segment of length W starting at (row, c0), left-to-right.
-// Takes W parallel mesh steps (0 if W <= 1).
-static int odd_even_sort_row(Node **grid, int row, int c0, int W) {
-    if (W <= 1) return 0;
-    for (int step = 0; step < W; step++) {
+// Odd-even transposition sort on a single row segment of length B starting at (row, c0), left-to-right.
+// Takes B parallel mesh steps (0 if B <= 1).
+static int odd_even_sort_row(Node **grid, int row, int c0, int B) {
+    if (B <= 1) return 0;
+    for (int step = 0; step < B; step++) {
         int start = step % 2;
-        for (int j = start; j + 1 < W; j += 2) {
+        for (int j = start; j + 1 < B; j += 2) {
             compare_exchange(&grid[row][c0 + j].pkt,
                              &grid[row][c0 + j + 1].pkt,
                              true);
         }
     }
-    return W;
+    return B;
 }
 
 // Local 1D greedy routing to reverse a column of length B starting at (r0, col).
@@ -76,77 +77,41 @@ typedef struct {
 static int reverse_col_local_greedy(Node **grid, int r0, int col, int B) {
     if (B <= 1) return 0;
 
-    LinearSlot *down = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
-    LinearSlot *up = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
-    LinearSlot *next_down = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
-    LinearSlot *next_up = (LinearSlot *)malloc((size_t)B * sizeof(LinearSlot));
-    Packet *done = (Packet *)malloc((size_t)B * sizeof(Packet));
-    if (!down || !up || !next_down || !next_up || !done) {
+    LinearSlot *down = (LinearSlot *)calloc((size_t)B, sizeof(LinearSlot));
+    LinearSlot *up   = (LinearSlot *)calloc((size_t)B, sizeof(LinearSlot));
+    if (!down || !up) {
         fprintf(stderr, "Error: failed to allocate column reversal buffers\n");
         exit(EXIT_FAILURE);
     }
 
-    int active_count = 0;
-    for (int r = 0; r < B; r++) {
-        down[r].active = false;
-        up[r].active = false;
-        int target = B - 1 - r;
-        Packet p = grid[r0 + r][col].pkt;
-        if (target == r) {
-            done[r] = p;
-        } else if (target > r) {
-            down[r] = (LinearSlot){p, target, true};
-            active_count++;
-        } else {
-            up[r] = (LinearSlot){p, target, true};
-            active_count++;
-        }
+    // Top half goes down, bottom half goes up (middle stays put if B is odd)
+    for (int r = 0; r < B / 2; r++) {
+        int opp = B - 1 - r;
+        down[r] = (LinearSlot){ grid[r0 + r][col].pkt, opp, true };
+        up[opp] = (LinearSlot){ grid[r0 + opp][col].pkt, r, true };
     }
 
-    int steps = 0;
-    while (active_count > 0) {
-        steps++;
-        for (int r = 0; r < B; r++) {
-            next_down[r].active = false;
-            next_up[r].active = false;
+    // B - 1 nearest-neighbor mesh hops
+    for (int step = 0; step < B - 1; step++) {
+        for (int r = B - 2; r >= 0; r--) {
+            if (!down[r].active) continue;
+            LinearSlot s = down[r];
+            down[r].active = false;
+            if (r + 1 == s.dest) grid[r0 + r + 1][col].pkt = s.pkt;
+            else down[r + 1] = s;
         }
-        active_count = 0;
-
-        for (int r = 0; r < B; r++) {
-            if (down[r].active) {
-                int nr = r + 1;
-                if (down[r].dest == nr) {
-                    done[nr] = down[r].pkt;
-                } else {
-                    next_down[nr] = down[r];
-                    active_count++;
-                }
-            }
-            if (up[r].active) {
-                int nr = r - 1;
-                if (up[r].dest == nr) {
-                    done[nr] = up[r].pkt;
-                } else {
-                    next_up[nr] = up[r];
-                    active_count++;
-                }
-            }
+        for (int r = 1; r < B; r++) {
+            if (!up[r].active) continue;
+            LinearSlot s = up[r];
+            up[r].active = false;
+            if (r - 1 == s.dest) grid[r0 + r - 1][col].pkt = s.pkt;
+            else up[r - 1] = s;
         }
-
-        LinearSlot *tmp = down; down = next_down; next_down = tmp;
-        tmp = up; up = next_up; next_up = tmp;
-    }
-
-    for (int r = 0; r < B; r++) {
-        grid[r0 + r][col].pkt = done[r];
     }
 
     free(down);
     free(up);
-    free(next_down);
-    free(next_up);
-    free(done);
-    return steps;
+    return B - 1;
 }
 
 // Sort a single B x B block starting at (r0, c0) into column-major order:

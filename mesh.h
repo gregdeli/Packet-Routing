@@ -14,7 +14,6 @@ typedef struct{
     Packet pkt; // Single packet slot during block sorting
 
     // Phase 2
-
     // Horizontal pass-through registers
     Packet pass_e;
     Packet pass_w;
@@ -22,8 +21,10 @@ typedef struct{
     // Per-edge vertical queues (capacity 2q - 1 each)
     Packet *q_north;
     int qn_size;
+
     Packet *q_south;
     int qs_size;
+    
     int q_cap;
     Packet in_n, in_s, in_e, in_w;
     Packet delivered;

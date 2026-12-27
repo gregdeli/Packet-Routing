@@ -7,45 +7,51 @@
 #include "block_sort.h"
 #include "routing.h"
 
-// Populate an M x M grid with a random one-to-one permutation of destinations
-static int populate_random_permutation(Node **grid, int M, unsigned int seed, bool *expected_dest) {
+// Fisher-Yates shuffle of an array of length n
+static void shuffle_array(int *arr, int n) {
+    for (int i = n - 1; i > 0; i--) {
+        int j = rand() % (i + 1);
+        int tmp = arr[i];
+        arr[i] = arr[j];
+        arr[j] = tmp;
+    }
+}
+
+// Populate an M x M grid with P random packets (1 <= P <= M*M) for a one-to-one routing problem:
+// P distinct source nodes each hold 1 packet with a unique destination among the N = M*M nodes.
+static int populate_random_one_to_one(Node **grid, int M, int P, unsigned int seed, bool *expected_dest) {
     int N = M * M;
-    int *perm = (int *)malloc(N * sizeof(int));
-    if (!perm) {
-        fprintf(stderr, "Error: failed to allocate permutation array\n");
+    int *src = (int *)malloc((size_t)N * sizeof(int));
+    int *dst = (int *)malloc((size_t)N * sizeof(int));
+    if (!src || !dst) {
+        fprintf(stderr, "Error: failed to allocate permutation arrays\n");
         exit(EXIT_FAILURE);
     }
 
     for (int i = 0; i < N; i++) {
-        perm[i] = i;
+        src[i] = i;
+        dst[i] = i;
     }
 
-    // Fisher-Yates shuffle so every destination (dest_r, dest_c) is unique
     srand(seed);
-    for (int i = N - 1; i > 0; i--) {
-        int j = rand() % (i + 1);
-        int tmp = perm[i];
-        perm[i] = perm[j];
-        perm[j] = tmp;
+    shuffle_array(src, N);
+    shuffle_array(dst, N);
+
+    for (int i = 0; i < P; i++) {
+        int s = src[i];
+        int d = dst[i];
+        grid[s / M][s % M].pkt = (Packet){
+            .id = i,
+            .dest_r = d / M,
+            .dest_c = d % M,
+            .valid = true
+        };
+        expected_dest[d] = true;
     }
 
-    int idx = 0;
-    for (int r = 0; r < M; r++) {
-        for (int c = 0; c < M; c++) {
-            int dest = perm[idx];
-            grid[r][c].pkt = (Packet){
-                .id = idx,
-                .dest_r = dest / M,
-                .dest_c = dest % M,
-                .valid = true
-            };
-            expected_dest[dest] = true;
-            idx++;
-        }
-    }
-
-    free(perm);
-    return N;
+    free(src);
+    free(dst);
+    return P;
 }
 
 // Populate an M x M grid interactively from stdin (0-indexed dest_r dest_c, or -1 -1 for empty)
@@ -147,7 +153,8 @@ static int phase1_theoretical_bound(int B) {
 int main(int argc, char *argv[]) {
     int M = 0;
     int q = 0;
-    int mode = 1; // 1 = random permutation, 2 = manual input
+    int P = 0;
+    int mode = 1; // 1 = random one-to-one, 2 = manual input
     unsigned int seed = (unsigned int)time(NULL);
 
     if (argc == 1) {
@@ -179,7 +186,7 @@ int main(int argc, char *argv[]) {
         }
 
         printf("Select input mode:\n");
-        printf("  1) Random one-to-one permutation\n");
+        printf("  1) Random one-to-one routing (P packets, 1 <= P <= %d)\n", M * M);
         printf("  2) Manual packet destinations\n");
         printf("Choice [1/2]: ");
         if (scanf("%d", &mode) != 1 || (mode != 1 && mode != 2)) {
@@ -188,6 +195,20 @@ int main(int argc, char *argv[]) {
         }
 
         if (mode == 1) {
+            int N = M * M;
+            while (true) {
+                printf("Enter number of packets P (1 <= P <= %d): ", N);
+                if (scanf("%d", &P) != 1) {
+                    fprintf(stderr, "Error: invalid input for P.\n");
+                    return EXIT_FAILURE;
+                }
+                if (P < 1 || P > N) {
+                    printf("  Invalid P: require 1 <= P <= %d (got P=%d). Please try again.\n", N, P);
+                    continue;
+                }
+                break;
+            }
+
             unsigned int user_seed = 0;
             printf("Enter random seed (0 for current time): ");
             if (scanf("%u", &user_seed) != 1) {
@@ -199,23 +220,29 @@ int main(int argc, char *argv[]) {
             }
         }
         printf("\n");
-    } else if (argc >= 3 && argc <= 4) {
-        // Non-interactive CLI mode: ./packet_routing M q [seed]
+    } else if (argc >= 3 && argc <= 5) {
+        // Non-interactive CLI mode: ./packet_routing M q [P] [seed]
         M = atoi(argv[1]);
         q = atoi(argv[2]);
-        if (argc == 4) {
-            seed = (unsigned int)strtoul(argv[3], NULL, 10);
-        }
         if (M <= 0 || q < 1 || q > M || M % q != 0) {
             fprintf(stderr,
                     "Error: require M > 0, 1 <= q <= M, and M divisible by q (got M=%d, q=%d).\n",
                     M, q);
             return EXIT_FAILURE;
         }
+        int N = M * M;
+        P = (argc >= 4) ? atoi(argv[3]) : N;
+        if (P < 1 || P > N) {
+            fprintf(stderr, "Error: require 1 <= P <= %d (got P=%d).\n", N, P);
+            return EXIT_FAILURE;
+        }
+        if (argc == 5) {
+            seed = (unsigned int)strtoul(argv[4], NULL, 10);
+        }
     } else {
         fprintf(stderr, "Usage:\n");
-        fprintf(stderr, "  %s                (interactive stdin mode)\n", argv[0]);
-        fprintf(stderr, "  %s M q [seed]     (CLI random permutation mode; q must divide M)\n", argv[0]);
+        fprintf(stderr, "  %s                  (interactive stdin mode)\n", argv[0]);
+        fprintf(stderr, "  %s M q [P] [seed]   (CLI random one-to-one mode; q divides M, 1 <= P <= M*M)\n", argv[0]);
         return EXIT_FAILURE;
     }
 
@@ -232,7 +259,7 @@ int main(int argc, char *argv[]) {
 
     int total_packets = 0;
     if (mode == 1) {
-        total_packets = populate_random_permutation(grid, M, seed, expected_dest);
+        total_packets = populate_random_one_to_one(grid, M, P, seed, expected_dest);
     } else {
         total_packets = populate_manual(grid, M, expected_dest);
         printf("\n");
@@ -242,13 +269,13 @@ int main(int argc, char *argv[]) {
     printf("Grid: %dx%d (N = %d) | Packets: %d | q = %d | Block size: %dx%d | Queue cap: %d\n",
            M, M, M * M, total_packets, q, B, B, q_cap);
     if (mode == 1) {
-        printf("Mode: Random permutation (seed = %u) | OpenMP max threads: %d\n\n",
+        printf("Mode: Random one-to-one (seed = %u) | OpenMP max threads: %d\n\n",
                seed, omp_get_max_threads());
     } else {
         printf("Mode: Manual input | OpenMP max threads: %d\n\n", omp_get_max_threads());
     }
 
-    if (M <= 32) {
+    if (M <= 16) {
         printf("Initial grid (dest_r, dest_c):\n");
         mesh_print_phase1(grid, M);
         printf("\n");
@@ -259,7 +286,7 @@ int main(int argc, char *argv[]) {
     int phase1_steps = phase1_block_sort(grid, M, q);
     double t1_end = omp_get_wtime();
 
-    if (M <= 32) {
+    if (M <= 16) {
         printf("After Phase 1 (block column-major sort):\n");
         mesh_print_phase1(grid, M);
         printf("\n");
@@ -270,7 +297,7 @@ int main(int argc, char *argv[]) {
     RoutingStats stats = phase2_greedy_route(grid, M);
     double t2_end = omp_get_wtime();
 
-    if (M <= 32) {
+    if (M <= 16) {
         printf("After Phase 2 (delivered packets):\n");
         mesh_print_delivered(grid, M);
         printf("\n");
