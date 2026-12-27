@@ -1,10 +1,8 @@
 #include "block_sort.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <omp.h>
 
-// Exact integer ceil(log2(x)) for x >= 1
-// 2^p = v
+// Integer ceil(log2(x)) for x >= 1 (2^p = v)
 static int ceil_log2_int(int x) {
     int p = 0;
     int v = 1;
@@ -15,9 +13,7 @@ static int ceil_log2_int(int x) {
     return p;
 }
 
-// Strict weak ordering: a < b
-// Empty packets sort after all valid packets.
-// Ties in dest_c are broken by dest_r (also ensures Phase 2 per-edge queues stay <= 2q - 1).
+// Compare packets by dest_c (tie-break by dest_r); empty slots go to the end
 static inline bool pkt_less(Packet a, Packet b) {
     if (!a.valid) return false;
     if (!b.valid) return true;
@@ -25,7 +21,7 @@ static inline bool pkt_less(Packet a, Packet b) {
     return a.dest_r < b.dest_r;
 }
 
-// Nearest-neighbor comparison-exchange on a mesh edge
+// Compare-exchange two adjacent packets
 static inline void compare_exchange(Packet *a, Packet *b, bool ascending) {
     bool swap = ascending ? pkt_less(*b, *a) : pkt_less(*a, *b);
     if (swap) {
@@ -35,8 +31,7 @@ static inline void compare_exchange(Packet *a, Packet *b, bool ascending) {
     }
 }
 
-// Odd-even transposition sort on a single column segment of length B starting at (r0, col).
-// Takes B parallel mesh steps (0 if B <= 1).
+// Odd-even sort along a column of length B
 static int odd_even_sort_col(Node **grid, int r0, int col, int B, bool ascending) {
     if (B <= 1) return 0;
     for (int step = 0; step < B; step++) {
@@ -50,8 +45,7 @@ static int odd_even_sort_col(Node **grid, int r0, int col, int B, bool ascending
     return B;
 }
 
-// Odd-even transposition sort on a single row segment of length B starting at (row, c0), left-to-right.
-// Takes B parallel mesh steps (0 if B <= 1).
+// Odd-even sort along a row of length B (left to right)
 static int odd_even_sort_row(Node **grid, int row, int c0, int B) {
     if (B <= 1) return 0;
     for (int step = 0; step < B; step++) {
@@ -65,9 +59,7 @@ static int odd_even_sort_row(Node **grid, int row, int c0, int B) {
     return B;
 }
 
-// Local 1D greedy routing to reverse a column of length B starting at (r0, col).
-// Moves the packet initially at local row r to local row (B - 1 - r) using nearest-neighbor hops.
-// By Leighton 1.7.1, a 1D one-to-one permutation has zero edge contention and takes B - 1 steps.
+// Reverse a column of length B in B - 1 nearest-neighbor hops 
 typedef struct {
     Packet pkt;
     int dest;
@@ -84,14 +76,14 @@ static int reverse_col_local_greedy(Node **grid, int r0, int col, int B) {
         exit(EXIT_FAILURE);
     }
 
-    // Top half goes down, bottom half goes up (middle stays put if B is odd)
+    // Top half moves down, bottom half moves up (middle stays if B is odd)
     for (int r = 0; r < B / 2; r++) {
         int opp = B - 1 - r;
         down[r] = (LinearSlot){ grid[r0 + r][col].pkt, opp, true };
         up[opp] = (LinearSlot){ grid[r0 + opp][col].pkt, r, true };
     }
 
-    // B - 1 nearest-neighbor mesh hops
+    // B - 1 nearest-neighbor hops
     for (int step = 0; step < B - 1; step++) {
         for (int r = B - 2; r >= 0; r--) {
             if (!down[r].active) continue;
@@ -114,19 +106,14 @@ static int reverse_col_local_greedy(Node **grid, int r0, int col, int B) {
     return B - 1;
 }
 
-// Sort a single B x B block starting at (r0, c0) into column-major order:
-//   1. Transposed Shearsort into column-snakelike order: B * (2 * ceil(log2(B)) + 1) steps
-//      (even local columns sorted top->bottom, odd local columns sorted bottom->top).
-//   2. Reverse odd-indexed local columns via local 1D greedy routing: B - 1 steps
-//      (produces column-major order so each row receives at most ceil(r_k / B) packets per column).
-// Returns the number of parallel mesh steps for this block.
+// Sort a B x B block into column-major order using Shearsort + odd-column reversal
 static int sort_block_shearsort_column_major(Node **grid, int r0, int c0, int B, bool parallel_inner) {
     if (B <= 1) return 0;
 
     int phases = ceil_log2_int(B) + 1;
     int total_steps = 0;
 
-    // Step 1: Transposed Shearsort into column-snakelike order
+    // Shearsort into column-snakelike order
     for (int p = 0; p < phases; p++) {
         int col_steps = 0;
         #pragma omp parallel for schedule(static) reduction(max:col_steps) if(parallel_inner)
@@ -148,7 +135,7 @@ static int sort_block_shearsort_column_major(Node **grid, int r0, int c0, int B,
         }
     }
 
-    // Step 2: Reverse odd-indexed local columns to convert column-snakelike into column-major order
+    // Reverse odd columns to get column-major order
     int rev_steps = 0;
     #pragma omp parallel for schedule(static) reduction(max:rev_steps) if(parallel_inner)
     for (int c = 1; c < B; c += 2) {

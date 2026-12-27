@@ -24,7 +24,7 @@ typedef struct{
 
     Packet *q_south;
     int qs_size;
-    
+
     int q_cap;
     Packet in_n, in_s, in_e, in_w;
     Packet delivered;

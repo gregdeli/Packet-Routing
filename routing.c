@@ -1,8 +1,6 @@
 #include "routing.h"
-#include <stdlib.h>
-#include <omp.h>
 
-// Handle a packet that just arrived at node n, at coords (r,c)
+// Route a packet that just arrived at (r, c) from from_dir (0=W, 1=E, 2=N, 3=S)
 static void handle_arrival(Node *n, Packet p, int r, int c, int from_dir) {
     if (!p.valid) return;
 

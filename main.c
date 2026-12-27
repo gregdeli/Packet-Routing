@@ -17,8 +17,7 @@ static void shuffle_array(int *arr, int n) {
     }
 }
 
-// Populate an M x M grid with P random packets (1 <= P <= M*M) for a one-to-one routing problem:
-// P distinct source nodes each hold 1 packet with a unique destination among the N = M*M nodes.
+// Place P packets on random distinct sources with unique destinations (1-to-1)
 static int populate_random_one_to_one(Node **grid, int M, int P, unsigned int seed, bool *expected_dest) {
     int N = M * M;
     int *src = (int *)malloc((size_t)N * sizeof(int));
@@ -54,7 +53,7 @@ static int populate_random_one_to_one(Node **grid, int M, int P, unsigned int se
     return P;
 }
 
-// Populate an M x M grid interactively from stdin (0-indexed dest_r dest_c, or -1 -1 for empty)
+// Read packet destinations manually from stdin (-1 -1 for empty cell)
 static int populate_manual(Node **grid, int M, bool *expected_dest) {
     int count = 0;
     printf("Enter destination 'dest_row dest_col' for each cell, 0-indexed [0..%d], or '-1 -1' for empty:\n", M - 1);
@@ -95,7 +94,7 @@ static int populate_manual(Node **grid, int M, bool *expected_dest) {
     return count;
 }
 
-// Verify that every expected destination (r, c) received its unique packet and no extras exist
+// Check that every expected destination got its packet and no extras exist
 static bool verify_delivery(Node **grid, int M, const bool *expected_dest, int total_packets) {
     bool *seen = (total_packets > 0) ? (bool *)calloc(total_packets, sizeof(bool)) : NULL;
     if (total_packets > 0 && !seen) {
@@ -137,8 +136,7 @@ static bool verify_delivery(Node **grid, int M, const bool *expected_dest, int t
     return ok;
 }
 
-// Compute theoretical Phase 1 bound for Shearsort (column-snakelike) + odd-column reversal:
-// B * (2 * ceil(log2(B)) + 1) + (B - 1) steps for B >= 2, and 0 for B <= 1.
+// Phase 1 step bound: B * (2 * ceil(log2(B)) + 1) + (B - 1)
 static int phase1_theoretical_bound(int B) {
     if (B <= 1) return 0;
     int ceil_logB = 0;
@@ -158,7 +156,7 @@ int main(int argc, char *argv[]) {
     unsigned int seed = (unsigned int)time(NULL);
 
     if (argc == 1) {
-        // Interactive stdin mode
+        // Interactive mode
         printf("=== Deterministic Parallel Packet Routing (Queue Size 2q - 1) ===\n");
         printf("Note: q must divide M (1 <= q <= M) so the M x M mesh partitions into q^2 blocks of size (M/q) x (M/q).\n\n");
 
@@ -221,7 +219,7 @@ int main(int argc, char *argv[]) {
         }
         printf("\n");
     } else if (argc >= 3 && argc <= 5) {
-        // Non-interactive CLI mode: ./packet_routing M q [P] [seed]
+        // CLI mode: ./packet_routing M q [P] [seed]
         M = atoi(argv[1]);
         q = atoi(argv[2]);
         if (M <= 0 || q < 1 || q > M || M % q != 0) {
@@ -281,7 +279,7 @@ int main(int argc, char *argv[]) {
         printf("\n");
     }
 
-    // Phase 1: Parallel block sort into column-major order (Shearsort + local odd-col reversal)
+    // Phase 1: block sort into column-major order
     double t1_start = omp_get_wtime();
     int phase1_steps = phase1_block_sort(grid, M, q);
     double t1_end = omp_get_wtime();
@@ -292,7 +290,7 @@ int main(int argc, char *argv[]) {
         printf("\n");
     }
 
-    // Phase 2: Parallel synchronous greedy routing
+    // Phase 2: greedy routing
     double t2_start = omp_get_wtime();
     RoutingStats stats = phase2_greedy_route(grid, M);
     double t2_end = omp_get_wtime();
