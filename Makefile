@@ -18,7 +18,7 @@ $(TARGET): $(OBJS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 run: $(TARGET)
-	./$(TARGET) 32 2
+	./$(TARGET) 8 2 50
 
 clean:
 	rm -f $(OBJS) $(TARGET)
