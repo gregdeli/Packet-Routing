@@ -137,16 +137,16 @@ static bool verify_delivery(Node **grid, int M, const bool *expected_dest, int t
 }
 
 // Phase 1 step bound: B * (2 * ceil(log2(B)) + 1) + (B - 1)
-static int phase1_theoretical_bound(int B) {
-    if (B <= 1) return 0;
-    int ceil_logB = 0;
-    int v = 1;
-    while (v < B) {
-        v <<= 1;
-        ceil_logB++;
-    }
-    return B * (2 * ceil_logB + 1) + (B - 1);
-}
+// static int phase1_theoretical_bound(int B) {
+//     if (B <= 1) return 0;
+//     int ceil_logB = 0;
+//     int v = 1;
+//     while (v < B) {
+//         v <<= 1;
+//         ceil_logB++;
+//     }
+//     return B * (2 * ceil_logB + 1) + (B - 1);
+// }
 
 int main(int argc, char *argv[]) {
     int M = 0;
@@ -306,8 +306,7 @@ int main(int argc, char *argv[]) {
     printf("=== Results ===\n");
     printf("Phase 1 time:    %.6f s\n", t1_end - t1_start);
     printf("Phase 2 time:    %.6f s\n", t2_end - t2_start);
-    printf("Phase 1 steps:   %d (theoretical bound: B(2log(B)+1) + (B-1) = %d)\n",
-           phase1_steps, phase1_theoretical_bound(B));
+    printf("Phase 1 steps:   %d (B(2log(B)+1) + (B-1))\n", phase1_steps);
     printf("Phase 2 steps:   %d (theoretical bound: 2M - 2 = %d)\n", stats.steps, 2 * M - 2);
     printf("Total steps:     %d\n", phase1_steps + stats.steps);
     printf("Max queue size:  %d (per-edge capacity = %d)\n", stats.max_queue_size, q_cap);

@@ -54,7 +54,7 @@ RoutingStats phase2_greedy_route(Node **grid, int M){
         }
     }
 
-    // Synchronous clock loop
+    // Synchronous loop
     while(true){
         int active = 0;
         int pre_max_q = 0;
