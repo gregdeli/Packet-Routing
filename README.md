@@ -97,7 +97,7 @@ make clean
 | `mesh.h`, `mesh.c` | Δομές `Packet` και `Node`, αρχικοποίηση πλέγματος, έλεγχος ορίου ουρών `2q - 1`, εκτύπωση πλέγματος |
 | `block_sort.h`, `block_sort.c` | Phase 1: παράλληλο block Shearsort και αντιστροφή περιττών στηλών |
 | `routing.h`, `routing.c` | Phase 2: παράλληλη σύγχρονη greedy δρομολόγηση με farthest-first contention resolution |
-| `Makefile` | Compilation και με `-O2 -fopenmp` |
+| `Makefile` | Compilation με `-O2 -fopenmp` |
 
 ## 3. Demo Video
 
