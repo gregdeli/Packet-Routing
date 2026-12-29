@@ -101,4 +101,4 @@ make clean
 
 ## 3. Demo Video
 
-Σύνδεσμος προς το demo βίντεο: [Demo Video](<INSERT_DEMO_VIDEO_LINK_HERE>)
+Σύνδεσμος προς το demo βίντεο: [Demo Video](<https://drive.google.com/file/d/1P2KPKmiU8_rHj4-0jpxF4rLrCzdHcrmN/view?usp=sharing>)
