@@ -121,16 +121,16 @@ RoutingStats phase2_greedy_route(Node **grid, int M){
             for (int c = 0; c < M; c++) {
                 Node *n = &grid[r][c];
 
-                Packet west = n->in_w, east = n->in_e, north = n->in_n, south = n->in_s;
+                Packet from_west = n->in_w, from_east = n->in_e, from_north = n->in_n, from_south = n->in_s;
                 n->in_w = n->in_e = n->in_n = n->in_s = empty_packet();
 
-                handle_arrival(n, west, r, c, 0);
-                handle_arrival(n, east, r, c, 1);
-                handle_arrival(n, north, r, c, 2);
-                handle_arrival(n, south, r, c, 3);
+                handle_arrival(n, from_west, r, c, 0);
+                handle_arrival(n, from_east, r, c, 1);
+                handle_arrival(n, from_north, r, c, 2);
+                handle_arrival(n, from_south, r, c, 3);
 
-                int local_max = (n->qn_size > n->qs_size) ? n->qn_size : n->qs_size;
-                if (local_max > step_max_q) step_max_q = local_max;
+                int local_max_q = (n->qn_size > n->qs_size) ? n->qn_size : n->qs_size;
+                if (local_max_q > step_max_q) step_max_q = local_max_q;
             }
         }
 

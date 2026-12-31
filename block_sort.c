@@ -110,11 +110,11 @@ static int reverse_col_local_greedy(Node **grid, int r0, int col, int B) {
 static int sort_block_shearsort_column_major(Node **grid, int r0, int c0, int B, bool parallel_inner) {
     if (B <= 1) return 0;
 
-    int phases = ceil_log2_int(B) + 1;
+    int pairs_of_phases = ceil_log2_int(B) + 1;
     int total_steps = 0;
 
     // Shearsort into column-snakelike order
-    for (int p = 0; p < phases; p++) {
+    for (int p = 0; p < pairs_of_phases; p++) {
         int col_steps = 0;
         #pragma omp parallel for schedule(static) reduction(max:col_steps) if(parallel_inner)
         for (int c = 0; c < B; c++) {
@@ -124,7 +124,7 @@ static int sort_block_shearsort_column_major(Node **grid, int r0, int c0, int B,
         }
         total_steps += col_steps;
 
-        if (p < phases - 1) {
+        if (p < pairs_of_phases - 1) {
             int row_steps = 0;
             #pragma omp parallel for schedule(static) reduction(max:row_steps) if(parallel_inner)
             for (int r = 0; r < B; r++) {
